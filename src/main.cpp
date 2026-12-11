@@ -1,10 +1,14 @@
-
 #include <Arduino.h>
 #include <ConectividadeESP32.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <ESP32Servo.h>
+#include <LiquidCrystal_I2C.h>
+
+//======================= LCD ========================
+
+LiquidCrystal_I2C lcd(0x27, 20, 4);
 
 //======================= CONFIGURAÇÃO DO PORTAL ========================
 
@@ -26,7 +30,7 @@ const uint32_t TEMPO_PORTAL_MS = 120;
 
 #define BASE_TOPICO "senai134/Projeto"
 
-const uint32_t INTERVALO_ENVIO_MS = 1000;
+const uint32_t INTERVALO_ENVIO_MS = 5000;
 
 const char* TOPICO_PUB[] = {
     BASE_TOPICO "/estacionamento",
@@ -77,7 +81,7 @@ void atualizarAPI();
 void atualizarAPISeNecessario();
 void atualizarSegundos();
 
-//======================= SERVO ======================
+//======================= SERVO E SENSORES ======================
 
 const int SERVO_PIN = 18;
 const int ENERGIA_SERVO_PIN = 17;
@@ -131,10 +135,29 @@ void mostrarVagas() {
     Serial.print("Vagas ocupadas: ");
     Serial.println(TOTAL_VAGAS - vagasLivres);
 
+    lcd.clear();
+
+    lcd.setCursor(0, 0);
+    lcd.print("ESTACIONAMENTO");
+
+    lcd.setCursor(0, 1);
+    lcd.print("Livres: ");
+    lcd.print(vagasLivres);
+    lcd.print("/");
+    lcd.print(TOTAL_VAGAS);
+
+    lcd.setCursor(0, 2);
+    lcd.print("Ocupadas: ");
+    lcd.print(TOTAL_VAGAS - vagasLivres);
+
+    lcd.setCursor(0, 3);
+
     if (vagasLivres == 0) {
         Serial.println("ESTACIONAMENTO CHEIO!");
+        lcd.print("ESTACIONAMENTO LOTADO");
     } else {
         Serial.println("Existem vagas disponiveis.");
+        lcd.print("Vagas disponiveis");
     }
 
     Serial.println("====================================\n");
@@ -194,6 +217,15 @@ void atualizarAPI() {
         Serial.println("Fuso: " + fuso);
         Serial.println("UTC: " + utcOffset);
         Serial.println("====================================\n");
+
+        // Atualiza data no LCD
+        lcd.setCursor(0, 2);
+        lcd.print("Data: ");
+        lcd.print(data);
+
+        lcd.setCursor(0, 3);
+        lcd.print("Hora: ");
+        lcd.print(horario);
 
     } else {
 
@@ -256,6 +288,12 @@ void atualizarSegundos() {
 
         Serial.print("Horario atual: ");
         Serial.println(horario);
+
+        // Atualiza somente a linha do horario
+        lcd.setCursor(0, 3);
+        lcd.print("Hora: ");
+        lcd.print(horario);
+        lcd.print("       ");
     }
 }
 
@@ -267,20 +305,27 @@ void setup() {
 
     Serial.println("\nIniciando estacionamento inteligente...");
 
-    // SENSORES
+    // LCD
+    lcd.init();
+    lcd.backlight();
+    lcd.clear();
 
+    lcd.setCursor(0, 0);
+    lcd.print("Estacionamento");
+    lcd.setCursor(0, 1);
+    lcd.print("Iniciando sistema...");
+
+    // SENSORES
     pinMode(SENSOR_ENTRADA, INPUT);
     pinMode(SENSOR_SAIDA, INPUT);
 
     // SERVO
-
     pinMode(ENERGIA_SERVO_PIN, OUTPUT);
     digitalWrite(ENERGIA_SERVO_PIN, LOW);
 
     moverCancela(ANGULO_FECHADO);
 
     // CONEXÃO WIFI E AWS
-
     iniciarConexao();
 
     Serial.println("Sistema de estacionamento iniciado!");
@@ -293,27 +338,26 @@ void setup() {
 void loop() {
 
     // ATUALIZAR CONECTIVIDADE E AWS
-
     conectividade.update();
 
-    // HORARIO
-
+    // ENVIO DA TELEMETRIA
     static uint32_t ultimoEnvio_ms = 0;
-    if(millis() - ultimoEnvio_ms > INTERVALO_ENVIO_MS)
-    {
-      ultimoEnvio_ms = millis();
-      enviarStatusEstacionamento();
+
+    if (millis() - ultimoEnvio_ms > INTERVALO_ENVIO_MS) {
+
+        ultimoEnvio_ms = millis();
+        enviarStatusEstacionamento();
     }
+
+    // HORARIO
     atualizarAPISeNecessario();
     atualizarSegundos();
 
     // SENSORES
-
     bool detectouEntrada = (digitalRead(SENSOR_ENTRADA) == LOW);
     bool detectouSaida = (digitalRead(SENSOR_SAIDA) == LOW);
 
     // CANCELA FECHADA
-
     if (!cancelaAberta) {
 
         if (detectouEntrada) {
@@ -353,11 +397,9 @@ void loop() {
     }
 
     // CANCELA ABERTA
-
     if (cancelaAberta) {
 
         // VEICULO ENTRANDO
-
         if (modoOperacao == 1 && detectouSaida) {
 
             while (digitalRead(SENSOR_SAIDA) == LOW) {
@@ -388,7 +430,6 @@ void loop() {
         }
 
         // VEICULO SAINDO
-
         else if (modoOperacao == 2 && detectouEntrada) {
 
             while (digitalRead(SENSOR_ENTRADA) == LOW) {
@@ -515,16 +556,17 @@ void aoConectarMQTT() {
     );
 }
 
-void aoDesconectarMQTT() 
-{
-    Serial.println(  "Broker desconectado, tentando reconectar..." );
+void aoDesconectarMQTT() {
+
+    Serial.println("Broker desconectado, tentando reconectar...");
 }
 
-void aoReceberMensagemMQTT(const char* topico, const String& mensagem) 
-{
-    Serial.printf("Recebido em %s: %s\n", topico,  mensagem.c_str());
+void aoReceberMensagemMQTT(const char* topico, const String& mensagem) {
+
+    Serial.printf("Recebido em %s: %s\n", topico, mensagem.c_str());
 }
 
+//======================= ENVIAR STATUS PARA AWS ====================
 
 void enviarStatusEstacionamento()
 {
@@ -548,7 +590,7 @@ void enviarStatusEstacionamento()
 
     // Publica na AWS
     conectividade.publicar(
-        "senai134/Projeto/estacionamento",
+        BASE_TOPICO "/estacionamento",
         mensagem
     );
 
