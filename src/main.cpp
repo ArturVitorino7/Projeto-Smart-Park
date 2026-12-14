@@ -12,8 +12,8 @@ LiquidCrystal_I2C lcd(0x27, 20, 4);
 
 //======================= CONFIGURAÇÃO DO PORTAL ========================
 
-#define NOME_PORTAL "Portal_Vitorino"
-#define SENHA_PORTAL nullptr
+#define NOME_PORTAL "SENAI EDUCACIONAL"
+#define SENHA_PORTAL "info@134"
 
 const uint8_t TENTANTIVAS_FALHAS_PORTAL = 4;
 const uint32_t TEMPO_PORTAL_MS = 120;
@@ -23,6 +23,7 @@ const uint32_t TEMPO_PORTAL_MS = 120;
 #define BROKER "a1v5rtl6hcxl9m-ats.iot.us-east-1.amazonaws.com"
 #define PORTA_BROKER 8883
 #define CLIENT_ID "esp32-vitorino"
+const time_t TS_MINIMO = 1767225600;
 
 #define CERT_CA "/certs/AmazonRootCA1 (1).pem"
 #define CERT_DISPOSITIVO "/certs/dispositivo.crt"
@@ -89,6 +90,9 @@ const int ENERGIA_SERVO_PIN = 17;
 const int SENSOR_ENTRADA = 4;
 const int SENSOR_SAIDA = 5;
 
+// BOTÃO DE EMERGÊNCIA
+const int BOTAO = 6;
+
 const int ANGULO_FECHADO = 15;
 const int ANGULO_ABERTO = 105;
 
@@ -99,6 +103,13 @@ Servo cancela;
 
 bool cancelaAberta = false;
 int modoOperacao = 0;
+
+//======================= CONTROLE DO BOTÃO ======================
+
+int estadoBotao = HIGH;
+int ultimaLeituraBotao = HIGH;
+unsigned long ultimoDebounce = 0;
+const unsigned long debounceDelay = 50;
 
 //======================= FUNÇÕES ====================
 
@@ -119,6 +130,68 @@ void moverCancela(int angulo) {
     digitalWrite(SERVO_PIN, LOW);
 
     digitalWrite(ENERGIA_SERVO_PIN, LOW);
+}
+
+//======================= MOSTRAR ESTADO DA CANCELA ====================
+
+void mostrarEstadoCancela() {
+
+    lcd.setCursor(12, 1);
+
+    if (cancelaAberta) {
+        lcd.print("ABERTA ");
+    } else {
+        lcd.print("FECHADA");
+    }
+}
+
+//======================= CONTROLAR BOTÃO ====================
+
+bool controlarBotao() {
+
+    int leitura = digitalRead(BOTAO);
+
+    if (leitura != ultimaLeituraBotao) {
+        ultimoDebounce = millis();
+    }
+
+    if ((millis() - ultimoDebounce) > debounceDelay) {
+
+        if (leitura != estadoBotao) {
+
+            estadoBotao = leitura;
+
+            if (estadoBotao == LOW) {
+
+                if (!cancelaAberta) {
+
+                    Serial.println("BOTAO ACIONADO -> Abrindo cancela...");
+
+                    moverCancela(ANGULO_ABERTO);
+
+                    cancelaAberta = true;
+                    modoOperacao = 0;
+
+                } else {
+
+                    Serial.println("BOTAO ACIONADO -> Fechando cancela...");
+
+                    moverCancela(ANGULO_FECHADO);
+
+                    cancelaAberta = false;
+                    modoOperacao = 0;
+                }
+
+                mostrarEstadoCancela();
+
+                return true;
+            }
+        }
+    }
+
+    ultimaLeituraBotao = leitura;
+
+    return false;
 }
 
 //======================= MOSTRAR VAGAS ====================
@@ -145,6 +218,8 @@ void mostrarVagas() {
     lcd.print(vagasLivres);
     lcd.print("/");
     lcd.print(TOTAL_VAGAS);
+
+    mostrarEstadoCancela();
 
     lcd.setCursor(0, 2);
     lcd.print("Ocupadas: ");
@@ -319,6 +394,11 @@ void setup() {
     pinMode(SENSOR_ENTRADA, INPUT);
     pinMode(SENSOR_SAIDA, INPUT);
 
+    // BOTÃO
+    pinMode(BOTAO, INPUT_PULLUP);
+    ultimaLeituraBotao = digitalRead(BOTAO);
+    estadoBotao = ultimaLeituraBotao;
+
     // SERVO
     pinMode(ENERGIA_SERVO_PIN, OUTPUT);
     digitalWrite(ENERGIA_SERVO_PIN, LOW);
@@ -339,6 +419,12 @@ void loop() {
 
     // ATUALIZAR CONECTIVIDADE E AWS
     conectividade.update();
+
+    // BOTÃO DE EMERGÊNCIA
+    if (controlarBotao()) {
+        delay(20);
+        return;
+    }
 
     // ENVIO DA TELEMETRIA
     static uint32_t ultimoEnvio_ms = 0;
@@ -371,6 +457,8 @@ void loop() {
                 cancelaAberta = true;
                 modoOperacao = 1;
 
+                mostrarEstadoCancela();
+
                 delay(300);
 
             } else {
@@ -392,6 +480,8 @@ void loop() {
             cancelaAberta = true;
             modoOperacao = 2;
 
+            mostrarEstadoCancela();
+
             delay(300);
         }
     }
@@ -408,25 +498,34 @@ void loop() {
                 atualizarAPISeNecessario();
                 atualizarSegundos();
 
+                if (controlarBotao()) {
+                    break;
+                }
+
                 delay(20);
             }
 
-            delay(500);
+            if (cancelaAberta && modoOperacao == 1) {
 
-            moverCancela(ANGULO_FECHADO);
+                delay(500);
 
-            cancelaAberta = false;
-            modoOperacao = 0;
+                moverCancela(ANGULO_FECHADO);
 
-            if (vagasLivres > 0) {
-                vagasLivres--;
+                cancelaAberta = false;
+                modoOperacao = 0;
+
+                if (vagasLivres > 0) {
+                    vagasLivres--;
+                }
+
+                mostrarEstadoCancela();
+
+                Serial.println("Carro entrou -> Cancela fechada.");
+
+                mostrarVagas();
+
+                delay(300);
             }
-
-            Serial.println("Carro entrou -> Cancela fechada.");
-
-            mostrarVagas();
-
-            delay(300);
         }
 
         // VEICULO SAINDO
@@ -438,25 +537,34 @@ void loop() {
                 atualizarAPISeNecessario();
                 atualizarSegundos();
 
+                if (controlarBotao()) {
+                    break;
+                }
+
                 delay(20);
             }
 
-            delay(500);
+            if (cancelaAberta && modoOperacao == 2) {
 
-            moverCancela(ANGULO_FECHADO);
+                delay(500);
 
-            cancelaAberta = false;
-            modoOperacao = 0;
+                moverCancela(ANGULO_FECHADO);
 
-            if (vagasLivres < TOTAL_VAGAS) {
-                vagasLivres++;
+                cancelaAberta = false;
+                modoOperacao = 0;
+
+                if (vagasLivres < TOTAL_VAGAS) {
+                    vagasLivres++;
+                }
+
+                mostrarEstadoCancela();
+
+                Serial.println("Carro saiu -> Vaga liberada e cancela fechada.");
+
+                mostrarVagas();
+
+                delay(300);
             }
-
-            Serial.println("Carro saiu -> Vaga liberada e cancela fechada.");
-
-            mostrarVagas();
-
-            delay(300);
         }
     }
 
@@ -572,23 +680,26 @@ void enviarStatusEstacionamento()
 {
     JsonDocument docEstacionamento;
 
-    // Calcula a quantidade de vagas ocupadas
+    
     int vagasOcupadas = TOTAL_VAGAS - vagasLivres;
 
-    // Informações do estacionamento
+   
     docEstacionamento["vagas_totais"] = TOTAL_VAGAS;
     docEstacionamento["vagas_ocupadas"] = vagasOcupadas;
     docEstacionamento["vagas_disponiveis"] = vagasLivres;
 
-    // Estado do estacionamento
+    
     docEstacionamento["estacionamento_cheio"] = (vagasLivres == 0);
     docEstacionamento["led_vermelho"] = (vagasLivres == 0);
 
-    // Transforma o JSON em String
+    
+docEstacionamento["dispositivo"] = CLIENT_ID;
+docEstacionamento["timestamp_esp32"] = uint32_t(tempoAgora_posix);
+
     String mensagem;
     serializeJson(docEstacionamento, mensagem);
 
-    // Publica na AWS
+    
     conectividade.publicar(
         BASE_TOPICO "/estacionamento",
         mensagem
@@ -596,4 +707,14 @@ void enviarStatusEstacionamento()
 
     Serial.println("Status do estacionamento enviado:");
     Serial.println(mensagem);
+}
+
+
+time_t tempoAgora_posix()
+{
+  time_t agora = time(nullptr);
+
+  if(agora < TS_MINIMO) return 0;
+
+  return agora;
 }
