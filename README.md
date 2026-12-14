@@ -106,5 +106,3 @@ O projeto tem como objetivo aplicar conhecimentos de:
 - Armazenamento de dados em banco NoSQL.
 
 ---
-
-**Projeto desenvolvido para fins educacionais.**
